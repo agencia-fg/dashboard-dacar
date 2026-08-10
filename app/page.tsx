@@ -224,7 +224,33 @@ export default function Dashboard() {
   const [filterStatus, setFilterStatus] = useState<string>('all')
   const [showCrmPanel, setShowCrmPanel] = useState(false)
   const [crmMessages, setCrmMessages] = useState<Record<string, string>>(DEFAULT_CRM_MESSAGES)
+  const [crmSaveState, setCrmSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const msgForStage = (stage: string) => crmMessages[stage] ?? crmMessages['default']
+
+  // Carrega as mensagens salvas (compartilhadas entre todos os usuários) na 1ª montagem
+  useEffect(() => {
+    fetch('/api/settings?key=crm-templates')
+      .then(r => r.ok ? r.json() : null)
+      .then(j => {
+        if (j?.data && typeof j.data === 'object') {
+          setCrmMessages({ ...DEFAULT_CRM_MESSAGES, ...j.data })
+        }
+      })
+      .catch(() => {})
+  }, [])
+
+  const saveCrmMessages = useCallback(async () => {
+    setCrmSaveState('saving')
+    try {
+      const r = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'crm-templates', data: crmMessages }),
+      })
+      const j = await r.json()
+      setCrmSaveState(r.ok && j.ok ? 'saved' : 'error')
+    } catch { setCrmSaveState('error') }
+  }, [crmMessages])
 
   // Comparativo com período anterior
   const [prevCadastros, setPrevCadastros] = useState<{ totalCustomers: number; approvedCount: number } | null>(null)
@@ -882,11 +908,21 @@ export default function Dashboard() {
                     <div key={s.key}>
                       <label className="text-xs text-gray-400 mb-1 block">{s.label}</label>
                       <textarea value={crmMessages[s.key] ?? ''} rows={2}
-                        onChange={(e) => setCrmMessages(m => ({ ...m, [s.key]: e.target.value }))}
+                        onChange={(e) => { setCrmMessages(m => ({ ...m, [s.key]: e.target.value })); setCrmSaveState('idle') }}
                         className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm text-gray-200 resize-y" />
                     </div>
                   ))}
-                  <p className="text-xs text-gray-500">💡 O botão abre o WhatsApp/e-mail com a mensagem pronta — você revisa e clica enviar. Nada é disparado automaticamente.</p>
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <p className="text-xs text-gray-500">💡 O botão abre o WhatsApp/e-mail com a mensagem pronta — você revisa e clica enviar. Nada é disparado automaticamente.</p>
+                    <div className="flex items-center gap-3">
+                      {crmSaveState === 'saved' && <span className="text-xs text-green-400">✓ Salvo para todos</span>}
+                      {crmSaveState === 'error' && <span className="text-xs text-red-400">Erro ao salvar</span>}
+                      <button onClick={saveCrmMessages} disabled={crmSaveState === 'saving'}
+                        className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-1.5 rounded text-xs font-medium transition-colors">
+                        {crmSaveState === 'saving' ? 'Salvando...' : 'Salvar mensagens'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
               <div className="overflow-x-auto">
