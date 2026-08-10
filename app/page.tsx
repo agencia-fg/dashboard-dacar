@@ -225,6 +225,7 @@ export default function Dashboard() {
   const [showCrmPanel, setShowCrmPanel] = useState(false)
   const [crmMessages, setCrmMessages] = useState<Record<string, string>>(DEFAULT_CRM_MESSAGES)
   const [crmSaveState, setCrmSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [crmSaveError, setCrmSaveError] = useState('')
   const msgForStage = (stage: string) => crmMessages[stage] ?? crmMessages['default']
 
   // Carrega as mensagens salvas (compartilhadas entre todos os usuários) na 1ª montagem
@@ -248,8 +249,9 @@ export default function Dashboard() {
         body: JSON.stringify({ key: 'crm-templates', data: crmMessages }),
       })
       const j = await r.json()
-      setCrmSaveState(r.ok && j.ok ? 'saved' : 'error')
-    } catch { setCrmSaveState('error') }
+      if (r.ok && j.ok) { setCrmSaveState('saved'); setCrmSaveError('') }
+      else { setCrmSaveState('error'); setCrmSaveError(j.error ?? `HTTP ${r.status}`) }
+    } catch (e) { setCrmSaveState('error'); setCrmSaveError(String(e)) }
   }, [crmMessages])
 
   // Comparativo com período anterior
@@ -916,7 +918,7 @@ export default function Dashboard() {
                     <p className="text-xs text-gray-500">💡 O botão abre o WhatsApp/e-mail com a mensagem pronta — você revisa e clica enviar. Nada é disparado automaticamente.</p>
                     <div className="flex items-center gap-3">
                       {crmSaveState === 'saved' && <span className="text-xs text-green-400">✓ Salvo para todos</span>}
-                      {crmSaveState === 'error' && <span className="text-xs text-red-400">Erro ao salvar</span>}
+                      {crmSaveState === 'error' && <span className="text-xs text-red-400 max-w-md truncate" title={crmSaveError}>Erro: {crmSaveError}</span>}
                       <button onClick={saveCrmMessages} disabled={crmSaveState === 'saving'}
                         className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-1.5 rounded text-xs font-medium transition-colors">
                         {crmSaveState === 'saving' ? 'Salvando...' : 'Salvar mensagens'}
