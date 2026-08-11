@@ -135,6 +135,18 @@ const DEFAULT_CRM_MESSAGES: Record<string, string> = {
   'default':             'Olá {nome}, tudo bem? Aqui é da Dacar Tintas. Estamos à disposição para te ajudar no que precisar — dúvidas, orçamento ou indicação de produtos. Como podemos te ajudar hoje?',
 }
 
+// Mensagens de reativação (Churn) por nível de risco
+const CHURN_STAGES: { key: string; label: string }[] = [
+  { key: 'red',    label: 'Em risco (+60 dias sem comprar)' },
+  { key: 'yellow', label: 'Atenção (31–60 dias)' },
+  { key: 'green',  label: 'Em dia (até 30 dias)' },
+]
+const DEFAULT_CHURN_MESSAGES: Record<string, string> = {
+  red:    'Olá {nome}, tudo bem? Aqui é da Dacar Tintas. Faz um tempo que você não faz um pedido com a gente e sentimos sua falta! Posso preparar uma condição especial ou tirar dúvidas sobre novos produtos?',
+  yellow: 'Olá {nome}, tudo bem? Aqui é da Dacar Tintas. Notei que já faz algumas semanas desde seu último pedido. Precisa repor algum produto? Posso te ajudar a montar o pedido.',
+  green:  'Olá {nome}, tudo bem? Aqui é da Dacar Tintas. Passando para agradecer pela parceria e ver se está precisando de algo. Estamos à disposição!',
+}
+
 // Período anterior de mesma duração (imediatamente antes de [from, to])
 function prevPeriodRange(from: string, to: string): { from: string; to: string } {
   const f = new Date(from + 'T00:00:00Z')
@@ -253,6 +265,53 @@ export default function Dashboard() {
       else { setCrmSaveState('error'); setCrmSaveError(j.error ?? `HTTP ${r.status}`) }
     } catch (e) { setCrmSaveState('error'); setCrmSaveError(String(e)) }
   }, [crmMessages])
+
+  // Mensagens de reativação (Churn) — mesma mecânica, chave própria no KV
+  const [showChurnPanel, setShowChurnPanel] = useState(false)
+  const [churnMessages, setChurnMessages] = useState<Record<string, string>>(DEFAULT_CHURN_MESSAGES)
+  const [churnSaveState, setChurnSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [churnSaveError, setChurnSaveError] = useState('')
+  const churnMsgFor = (risk: string) => churnMessages[risk] ?? churnMessages['red']
+
+  useEffect(() => {
+    fetch('/api/settings?key=churn-templates')
+      .then(r => r.ok ? r.json() : null)
+      .then(j => { if (j?.data && typeof j.data === 'object') setChurnMessages({ ...DEFAULT_CHURN_MESSAGES, ...j.data }) })
+      .catch(() => {})
+  }, [])
+
+  const saveChurnMessages = useCallback(async () => {
+    setChurnSaveState('saving')
+    try {
+      const r = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'churn-templates', data: churnMessages }),
+      })
+      const j = await r.json()
+      if (r.ok && j.ok) { setChurnSaveState('saved'); setChurnSaveError('') }
+      else { setChurnSaveState('error'); setChurnSaveError(j.error ?? `HTTP ${r.status}`) }
+    } catch (e) { setChurnSaveState('error'); setChurnSaveError(String(e)) }
+  }, [churnMessages])
+
+  // Botões de WhatsApp/e-mail de reativação por cliente do churn
+  const churnActions = (c: VendasCustomer, risk: string) => {
+    const empresa = c.tradeName || c.corporateName || ''
+    const msg = fillTemplate(churnMsgFor(risk), c.name, empresa)
+    const wa = waDigits(c.phone)
+    return (
+      <div className="flex items-center justify-center gap-1.5">
+        {wa
+          ? <a href={`https://wa.me/${wa}?text=${encodeURIComponent(msg)}`} target="_blank" rel="noopener noreferrer" title="Abrir WhatsApp com mensagem pronta"
+              className="inline-flex items-center justify-center w-7 h-7 rounded bg-green-900/40 text-green-400 hover:bg-green-800/60 transition-colors"><MessageCircle size={14} /></a>
+          : <span className="inline-flex items-center justify-center w-7 h-7 rounded bg-gray-800 text-gray-700" title="Sem telefone"><MessageCircle size={14} /></span>}
+        {c.email
+          ? <a href={`mailto:${c.email}?subject=${encodeURIComponent('Dacar Tintas')}&body=${encodeURIComponent(msg)}`} title="Abrir e-mail com mensagem pronta"
+              className="inline-flex items-center justify-center w-7 h-7 rounded bg-blue-900/40 text-blue-400 hover:bg-blue-800/60 transition-colors"><Mail size={14} /></a>
+          : <span className="inline-flex items-center justify-center w-7 h-7 rounded bg-gray-800 text-gray-700" title="Sem e-mail"><Mail size={14} /></span>}
+      </div>
+    )
+  }
 
   // Comparativo com período anterior
   const [prevCadastros, setPrevCadastros] = useState<{ totalCustomers: number; approvedCount: number } | null>(null)
@@ -1694,8 +1753,42 @@ export default function Dashboard() {
 
                   <div className="p-3 bg-gray-800/60 border border-gray-700/60 rounded-lg text-xs text-gray-400 flex items-center justify-between flex-wrap gap-2">
                     <span>📅 Período fixo: <strong className="text-gray-200">{churnDateFrom}</strong> → <strong className="text-gray-200">{churnDateTo}</strong> (últimos {CHURN_MONTHS} meses) — independente do filtro de datas acima.</span>
-                    <span>🟢 até 30d &nbsp;🟡 31–60d &nbsp;🔴 +60d sem comprar</span>
+                    <div className="flex items-center gap-3">
+                      <span>🟢 até 30d &nbsp;🟡 31–60d &nbsp;🔴 +60d sem comprar</span>
+                      <button onClick={() => setShowChurnPanel(v => !v)}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors ${showChurnPanel ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>
+                        <MessageCircle size={13} /> Mensagens
+                      </button>
+                    </div>
                   </div>
+
+                  {showChurnPanel && (
+                    <div className="p-3 bg-gray-800/60 border border-gray-700/60 rounded-lg space-y-3">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-gray-300">Mensagens de reativação por nível de risco (o botão escolhe conforme a cor do cliente)</label>
+                        <span className="text-xs text-gray-500">Variáveis: <code className="text-blue-400">{'{nome}'}</code> <code className="text-blue-400">{'{empresa}'}</code></span>
+                      </div>
+                      {CHURN_STAGES.map(s => (
+                        <div key={s.key}>
+                          <label className="text-xs text-gray-400 mb-1 block">{s.label}</label>
+                          <textarea value={churnMessages[s.key] ?? ''} rows={2}
+                            onChange={(e) => { setChurnMessages(m => ({ ...m, [s.key]: e.target.value })); setChurnSaveState('idle') }}
+                            className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm text-gray-200 resize-y" />
+                        </div>
+                      ))}
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <p className="text-xs text-gray-500">💡 O botão abre o WhatsApp com a mensagem pronta — você revisa e envia. Nada é disparado automaticamente.</p>
+                        <div className="flex items-center gap-3">
+                          {churnSaveState === 'saved' && <span className="text-xs text-green-400">✓ Salvo para todos</span>}
+                          {churnSaveState === 'error' && <span className="text-xs text-red-400 max-w-md truncate" title={churnSaveError}>Erro: {churnSaveError}</span>}
+                          <button onClick={saveChurnMessages} disabled={churnSaveState === 'saving'}
+                            className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-1.5 rounded text-xs font-medium transition-colors">
+                            {churnSaveState === 'saving' ? 'Salvando...' : 'Salvar mensagens'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Lista por grupo */}
                   {(['red', 'yellow', 'green'] as const).map(risk => {
@@ -1730,7 +1823,8 @@ export default function Dashboard() {
                                 <th className="pb-2 pr-4 text-right">Ped. total</th>
                                 <th className="pb-2 pr-4 text-right cursor-pointer select-none hover:text-gray-200" onClick={() => toggleChurnSort('receita')}>Rec. Paga (período){arrow('receita')}</th>
                                 <th className="pb-2 pr-4 text-right cursor-pointer select-none hover:text-gray-200" onClick={() => toggleChurnSort('dias')}>Dias s/ comprar{arrow('dias')}</th>
-                                <th className="pb-2 text-right">Última compra</th>
+                                <th className="pb-2 pr-4 text-right">Última compra</th>
+                                <th className="pb-2 text-center">Ação</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -1749,7 +1843,8 @@ export default function Dashboard() {
                                   <td className="py-2 pr-4 text-right text-gray-300">{c2.totalAllTime}</td>
                                   <td className="py-2 pr-4 text-right text-white font-medium">{fmt(c2.paidSpent)}</td>
                                   <td className={`py-2 pr-4 text-right font-semibold ${riskColor[c2.risk].text}`}>{c2.diasDesde}d</td>
-                                  <td className="py-2 text-right text-gray-400 text-xs">{c2.lastOrderDate ? fmtDate(c2.lastOrderDate) : '—'}</td>
+                                  <td className="py-2 pr-4 text-right text-gray-400 text-xs">{c2.lastOrderDate ? fmtDate(c2.lastOrderDate) : '—'}</td>
+                                  <td className="py-2 text-center">{churnActions(c2, c2.risk)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -1777,11 +1872,14 @@ export default function Dashboard() {
                               <th className="pb-2 pr-4">Estado</th>
                               <th className="pb-2 pr-4 text-right">1ª Compra</th>
                               <th className="pb-2 pr-4 text-right">Rec. Paga (período)</th>
-                              <th className="pb-2 text-right">Dias s/ comprar</th>
+                              <th className="pb-2 pr-4 text-right">Dias s/ comprar</th>
+                              <th className="pb-2 text-center">Ação</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {singlePurchaseList.map(c2 => (
+                            {singlePurchaseList.map(c2 => {
+                              const risk = c2.diasDesde > 60 ? 'red' : c2.diasDesde > 30 ? 'yellow' : 'green'
+                              return (
                               <tr key={c2.email} className="border-b border-gray-800/50 hover:bg-gray-800/30 transition-colors">
                                 <td className="py-2 pr-4">
                                   <div className="text-gray-300 font-medium">{c2.name || c2.email}</div>
@@ -1794,9 +1892,11 @@ export default function Dashboard() {
                                 <td className="py-2 pr-4 text-gray-400 text-xs">{c2.state ?? '—'}</td>
                                 <td className="py-2 pr-4 text-right text-gray-400 text-xs">{c2.firstOrderDate ? fmtDate(c2.firstOrderDate) : '—'}</td>
                                 <td className="py-2 pr-4 text-right text-white font-medium">{fmt(c2.paidSpent)}</td>
-                                <td className="py-2 text-right text-gray-400">{c2.diasDesde}d</td>
+                                <td className="py-2 pr-4 text-right text-gray-400">{c2.diasDesde}d</td>
+                                <td className="py-2 text-center">{churnActions(c2, risk)}</td>
                               </tr>
-                            ))}
+                              )
+                            })}
                           </tbody>
                         </table>
                       </div>
