@@ -5,8 +5,9 @@ export const dynamic = 'force-dynamic'
 // Armazenamento compartilhado via Vercel KV (Upstash Redis REST).
 // Requer as variáveis KV_REST_API_URL e KV_REST_API_TOKEN (criadas ao conectar
 // um KV/Upstash ao projeto no painel do Vercel).
-const KV_URL = process.env.KV_REST_API_URL
-const KV_TOKEN = process.env.KV_REST_API_TOKEN
+// Aceita tanto o padrão Vercel KV quanto o Upstash Redis nativo
+const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL
+const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN
 
 async function kvCommand(command: unknown[]): Promise<unknown> {
   if (!KV_URL || !KV_TOKEN) throw new Error('KV não configurado (falta KV_REST_API_URL / KV_REST_API_TOKEN no Vercel)')
