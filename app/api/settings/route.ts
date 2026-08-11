@@ -19,7 +19,7 @@ const base = `https://${ACCOUNT}.vtexcommercestable.com.br/api/dataentities/${EN
 
 // Garante que o schema existe (idempotente). key é indexado; data é texto livre.
 async function ensureSchema() {
-  await fetch(`${base}/schemas/${SCHEMA}`, {
+  const r = await fetch(`${base}/schemas/${SCHEMA}`, {
     method: 'PUT',
     headers,
     body: JSON.stringify({
@@ -28,7 +28,8 @@ async function ensureSchema() {
       'v-default-fields': ['key', 'data'],
       'v-cache': false,
     }),
-  }).catch(() => {})
+  })
+  if (!r.ok) throw new Error(`Criar schema falhou: ${r.status} ${await r.text()}`)
 }
 
 async function findDoc(key: string): Promise<{ id: string; data: string } | null> {
