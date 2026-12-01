@@ -1,48 +1,38 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { kvCommand, kvKey as prefix } from '@/lib/kv'
+import { getCurrentUser } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
 
-// Armazenamento compartilhado via Vercel KV (Upstash Redis REST).
-// Requer as variáveis KV_REST_API_URL e KV_REST_API_TOKEN (criadas ao conectar
-// um KV/Upstash ao projeto no painel do Vercel).
-// Aceita tanto o padrão Vercel KV quanto o Upstash Redis nativo
-const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL
-const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN
-
-async function kvCommand(command: unknown[]): Promise<unknown> {
-  if (!KV_URL || !KV_TOKEN) throw new Error('KV não configurado (falta KV_REST_API_URL / KV_REST_API_TOKEN no Vercel)')
-  const res = await fetch(KV_URL, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${KV_TOKEN}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(command),
-  })
-  if (!res.ok) throw new Error(`KV erro ${res.status}: ${await res.text()}`)
-  const j = await res.json()
-  return j.result
-}
-
-const prefix = (key: string) => `dash:${key}`
+// Só estas chaves podem ser lidas/gravadas por aqui — o resto do KV
+// (usuários, sessões) nunca passa por esta rota.
+const ALLOWED_KEYS = ['crm-templates', 'churn-templates']
 
 // GET /api/settings?key=crm-templates → { data: <objeto> | null }
 export async function GET(req: NextRequest) {
   const key = req.nextUrl.searchParams.get('key') ?? 'crm-templates'
+  if (!ALLOWED_KEYS.includes(key)) return NextResponse.json({ error: 'Chave inválida' }, { status: 400 })
   try {
     const raw = await kvCommand(['GET', prefix(key)])
     const data = typeof raw === 'string' && raw ? JSON.parse(raw) : null
     return NextResponse.json({ key, data })
-  } catch (e) {
-    return NextResponse.json({ key, data: null, error: String(e) })
+  } catch {
+    return NextResponse.json({ key, data: null, error: 'Erro ao ler configuração' })
   }
 }
 
-// PUT /api/settings  body: { key?, data: <objeto> } → salva (upsert)
+// PUT /api/settings  body: { key?, data: <objeto> } → salva (upsert). Viewer não grava.
 export async function PUT(req: NextRequest) {
+  const user = await getCurrentUser(req)
+  if (!user) return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 })
+  if (user.role === 'viewer') return NextResponse.json({ ok: false, error: 'Seu acesso é somente leitura' }, { status: 403 })
   try {
     const body = await req.json()
     const key: string = body.key ?? 'crm-templates'
+    if (!ALLOWED_KEYS.includes(key)) return NextResponse.json({ ok: false, error: 'Chave inválida' }, { status: 400 })
     await kvCommand(['SET', prefix(key), JSON.stringify(body.data ?? {})])
     return NextResponse.json({ ok: true })
-  } catch (e) {
-    return NextResponse.json({ ok: false, error: String(e) }, { status: 500 })
+  } catch {
+    return NextResponse.json({ ok: false, error: 'Erro ao salvar configuração' }, { status: 500 })
   }
 }

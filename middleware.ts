@@ -1,33 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { kvCommand, kvKey } from '@/lib/kv'
 
 const COOKIE = 'dash_auth'
 
-interface User { email: string; password: string; name: string }
-
-function getUsers(): User[] {
+// Valida a sessão pelo token aleatório salvo no KV — o cookie nunca carrega
+// a senha, então vazar o cookie não expõe credencial nenhuma e dá pra derrubar
+// sessões na hora removendo a chave no KV.
+async function isValidSession(token: string): Promise<boolean> {
   try {
-    return JSON.parse(process.env.DASHBOARD_USERS ?? '[]')
-  } catch {
-    return []
-  }
-}
-
-function isValidToken(token: string): boolean {
-  try {
-    const decoded = atob(token)
-    const colon = decoded.indexOf(':')
-    if (colon === -1) return false
-    const email = decoded.slice(0, colon)
-    const password = decoded.slice(colon + 1)
-    return getUsers().some(
-      u => u.email.toLowerCase() === email.toLowerCase() && u.password === password
-    )
+    const raw = await kvCommand(['GET', kvKey(`sess:${token}`)])
+    return typeof raw === 'string' && raw.length > 0
   } catch {
     return false
   }
 }
 
-export function middleware(req: NextRequest) {
+export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl
 
   // Recursos estáticos, página de login e o endpoint de login ficam públicos
@@ -36,7 +24,7 @@ export function middleware(req: NextRequest) {
   }
 
   const token = req.cookies.get(COOKIE)?.value
-  if (token && isValidToken(token)) return NextResponse.next()
+  if (token && (await isValidSession(token))) return NextResponse.next()
 
   // Rotas de API negam com 401 (não redirecionam para HTML de login)
   if (pathname.startsWith('/api')) {

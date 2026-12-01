@@ -223,10 +223,123 @@ function exportToExcel(customers: VendasCustomer[], filename = 'dacar-clientes')
   XLSX.writeFile(wb, `${filename}.xlsx`)
 }
 
+type Role = 'admin' | 'user' | 'viewer'
+const ROLE_LABELS: Record<Role, string> = { admin: 'Administrador', user: 'Usuário', viewer: 'Somente leitura' }
+
 export default function Dashboard() {
-  const [tab, setTab] = useState<'cadastros' | 'vendas' | 'regioes' | 'evolucao' | 'produtos' | 'churn'>('cadastros')
+  const [tab, setTab] = useState<'cadastros' | 'vendas' | 'regioes' | 'evolucao' | 'produtos' | 'churn' | 'usuarios'>('cadastros')
   const [dateFrom, setDateFrom] = useState(format(subDays(new Date(), 30), 'yyyy-MM-dd'))
   const [dateTo, setDateTo] = useState(format(new Date(), 'yyyy-MM-dd'))
+
+  // Usuário logado (define se a aba "Usuários" aparece)
+  const [currentUser, setCurrentUser] = useState<{ email: string; name: string; role: Role } | null>(null)
+  useEffect(() => {
+    fetch('/api/auth')
+      .then(r => r.ok ? r.json() : null)
+      .then(j => { if (j?.user) setCurrentUser(j.user) })
+      .catch(() => {})
+  }, [])
+
+  // Trocar a própria senha (qualquer papel)
+  const [showPwd, setShowPwd] = useState(false)
+  const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '', confirm: '' })
+  const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [pwdBusy, setPwdBusy] = useState(false)
+  const changeOwnPassword = async () => {
+    if (pwdForm.newPassword !== pwdForm.confirm) { setPwdMsg({ ok: false, text: 'A confirmação não confere' }); return }
+    setPwdBusy(true); setPwdMsg(null)
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: pwdForm.currentPassword, newPassword: pwdForm.newPassword }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? `Erro ${res.status}`)
+      setPwdForm({ currentPassword: '', newPassword: '', confirm: '' })
+      setPwdMsg({ ok: true, text: 'Senha alterada. Os outros dispositivos foram desconectados.' })
+    } catch (e: unknown) { setPwdMsg({ ok: false, text: e instanceof Error ? e.message : 'Erro' }) }
+    finally { setPwdBusy(false) }
+  }
+
+  // Aba Usuários (só admin)
+  interface DashUserRow { email: string; name: string; role: Role; createdAt: string }
+  const [users, setUsers] = useState<DashUserRow[] | null>(null)
+  const [usersLoading, setUsersLoading] = useState(false)
+  const [usersError, setUsersError] = useState('')
+  const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: 'viewer' as Role })
+  const [userFormBusy, setUserFormBusy] = useState(false)
+  const [userFormError, setUserFormError] = useState('')
+
+  const loadUsers = useCallback(async () => {
+    setUsersLoading(true); setUsersError('')
+    try {
+      const res = await fetch('/api/users')
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? `Erro ${res.status}`)
+      setUsers(json.users)
+    } catch (e: unknown) { setUsersError(e instanceof Error ? e.message : 'Erro') }
+    finally { setUsersLoading(false) }
+  }, [])
+
+  const addUser = async () => {
+    setUserFormBusy(true); setUserFormError('')
+    try {
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newUser),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? `Erro ${res.status}`)
+      setNewUser({ name: '', email: '', password: '', role: 'viewer' })
+      loadUsers()
+    } catch (e: unknown) { setUserFormError(e instanceof Error ? e.message : 'Erro') }
+    finally { setUserFormBusy(false) }
+  }
+
+  const removeUser = async (email: string) => {
+    if (!confirm(`Remover o acesso de ${email}? A pessoa será deslogada imediatamente.`)) return
+    try {
+      const res = await fetch('/api/users', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? `Erro ${res.status}`)
+      loadUsers()
+    } catch (e: unknown) { alert(e instanceof Error ? e.message : 'Erro ao remover') }
+  }
+
+  const changeRole = async (u: DashUserRow, nextRole: Role) => {
+    if (!confirm(`Alterar o papel de ${u.name} para ${ROLE_LABELS[nextRole]}?`)) return
+    try {
+      const res = await fetch('/api/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: u.email, role: nextRole }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? `Erro ${res.status}`)
+      loadUsers()
+    } catch (e: unknown) { alert(e instanceof Error ? e.message : 'Erro ao alterar papel') }
+  }
+
+  const resetUserPassword = async (u: DashUserRow) => {
+    const senha = prompt(`Nova senha para ${u.name} (mín. 8 caracteres):`)
+    if (!senha) return
+    try {
+      const res = await fetch('/api/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: u.email, password: senha }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? `Erro ${res.status}`)
+      alert('Senha redefinida. A pessoa foi deslogada e precisa entrar com a nova senha.')
+    } catch (e: unknown) { alert(e instanceof Error ? e.message : 'Erro ao redefinir senha') }
+  }
 
   // Cadastros tab
   const [data, setData] = useState<DashboardData | null>(null)
@@ -496,12 +609,13 @@ export default function Dashboard() {
     finally { setEvolucaoLoading(false) }
   }, [])
 
-  const handleTabChange = (t: 'cadastros' | 'vendas' | 'regioes' | 'evolucao' | 'produtos' | 'churn') => {
+  const handleTabChange = (t: 'cadastros' | 'vendas' | 'regioes' | 'evolucao' | 'produtos' | 'churn' | 'usuarios') => {
     setTab(t)
     if ((t === 'vendas' || t === 'regioes') && !vendas) loadVendas()
     if (t === 'churn' && !vendasChurn) loadVendasChurn()
     if (t === 'evolucao' && !evolucao) loadEvolucao()
     if (t === 'produtos' && !products) loadProducts()
+    if (t === 'usuarios' && !users) loadUsers()
   }
 
   const handleUpdate = () => {
@@ -714,8 +828,10 @@ export default function Dashboard() {
       <div className="bg-gray-900 border-b border-gray-800 px-6 py-4 flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-xl font-bold text-white">Sales Analytics</h1>
-          <div className="flex gap-1 mt-2">
-            {([['cadastros','Cadastros vs. Compras'],['vendas','Vendas & Recorrência'],['regioes','Regiões'],['evolucao','Evolução Anual'],['produtos','Ranking de Produtos'],['churn','Risco de Churn']] as const).map(([t, label]) => (
+          <div className="flex gap-1 mt-2 flex-wrap">
+            {([['cadastros','Cadastros vs. Compras'],['vendas','Vendas & Recorrência'],['regioes','Regiões'],['evolucao','Evolução Anual'],['produtos','Ranking de Produtos'],['churn','Risco de Churn'],
+              ...(currentUser?.role === 'admin' ? [['usuarios','Usuários'] as const] : []),
+            ] as const).map(([t, label]) => (
               <button key={t} onClick={() => handleTabChange(t)}
                 className={`px-3 py-1 rounded text-xs font-medium transition-colors ${tab === t ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'}`}>
                 {label}
@@ -724,6 +840,7 @@ export default function Dashboard() {
           </div>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
+          {tab !== 'usuarios' && (<>
           <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)}
             className="bg-gray-800 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200" />
           <span className="text-gray-500">até</span>
@@ -734,12 +851,38 @@ export default function Dashboard() {
             <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
             {isLoading ? 'Carregando...' : 'Atualizar'}
           </button>
+          </>)}
+          {currentUser && <span className="text-xs text-gray-500">{currentUser.name} · {ROLE_LABELS[currentUser.role]}</span>}
+          <button onClick={() => { setShowPwd(v => !v); setPwdMsg(null) }}
+            className="px-3 py-1.5 rounded text-xs text-gray-500 hover:text-gray-300 hover:bg-gray-800 transition-colors">
+            Trocar senha
+          </button>
           <button onClick={async () => { await fetch('/api/auth', { method: 'DELETE' }); window.location.href = '/login' }}
             className="px-3 py-1.5 rounded text-xs text-gray-500 hover:text-gray-300 hover:bg-gray-800 transition-colors">
             Sair
           </button>
         </div>
       </div>
+
+      {showPwd && (
+        <div className="bg-gray-900 border-b border-gray-800 px-6 py-4">
+          <div className="flex items-end gap-3 flex-wrap">
+            {([['currentPassword', 'Senha atual'], ['newPassword', 'Nova senha (mín. 8 caracteres)'], ['confirm', 'Confirmar nova senha']] as const).map(([k, label]) => (
+              <div key={k}>
+                <label className="text-xs text-gray-500 mb-1 block">{label}</label>
+                <input type="password" value={pwdForm[k]} onChange={e => setPwdForm(f => ({ ...f, [k]: e.target.value }))}
+                  autoComplete={k === 'currentPassword' ? 'current-password' : 'new-password'}
+                  className="bg-gray-800 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200" />
+              </div>
+            ))}
+            <button onClick={changeOwnPassword} disabled={pwdBusy || !pwdForm.currentPassword || !pwdForm.newPassword}
+              className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-1.5 rounded text-sm font-medium transition-colors">
+              {pwdBusy ? 'Salvando...' : 'Salvar'}
+            </button>
+          </div>
+          {pwdMsg && <p className={`text-xs mt-3 ${pwdMsg.ok ? 'text-green-400' : 'text-red-400'}`}>{pwdMsg.text}</p>}
+        </div>
+      )}
 
       <div className="p-6 space-y-6">
 
@@ -1905,6 +2048,98 @@ export default function Dashboard() {
                 </>
               )
             })()}
+          </>
+        )}
+
+        {/* ── TAB: USUÁRIOS (só admin) ── */}
+        {tab === 'usuarios' && currentUser?.role === 'admin' && (
+          <>
+            <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+              <h2 className="text-sm font-semibold text-gray-300 mb-4">Adicionar usuário</h2>
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+                <div>
+                  <label className="text-xs text-gray-500 mb-1 block">Nome</label>
+                  <input value={newUser.name} onChange={e => setNewUser(u => ({ ...u, name: e.target.value }))}
+                    className="w-full bg-gray-800 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200" />
+                </div>
+                <div>
+                  <label className="text-xs text-gray-500 mb-1 block">E-mail</label>
+                  <input type="email" value={newUser.email} onChange={e => setNewUser(u => ({ ...u, email: e.target.value }))}
+                    className="w-full bg-gray-800 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200" />
+                </div>
+                <div>
+                  <label className="text-xs text-gray-500 mb-1 block">Senha (mín. 8 caracteres)</label>
+                  <input type="password" value={newUser.password} onChange={e => setNewUser(u => ({ ...u, password: e.target.value }))}
+                    className="w-full bg-gray-800 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200" />
+                </div>
+                <div>
+                  <label className="text-xs text-gray-500 mb-1 block">Papel</label>
+                  <select value={newUser.role} onChange={e => setNewUser(u => ({ ...u, role: e.target.value as Role }))}
+                    className="w-full bg-gray-800 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200">
+                    {(Object.keys(ROLE_LABELS) as Role[]).map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                  </select>
+                </div>
+                <button onClick={addUser} disabled={userFormBusy || !newUser.name || !newUser.email || !newUser.password}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-1.5 rounded text-sm font-medium transition-colors">
+                  {userFormBusy ? 'Adicionando...' : 'Adicionar'}
+                </button>
+              </div>
+              {userFormError && <p className="text-xs text-red-400 mt-3">{userFormError}</p>}
+              <p className="text-xs text-gray-500 mt-3">
+                <strong className="text-gray-400">Admin</strong> gerencia usuários · <strong className="text-gray-400">Usuário</strong> usa e edita · <strong className="text-gray-400">Somente leitura</strong> só visualiza/exporta.
+              </p>
+            </div>
+
+            <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+              <h2 className="text-sm font-semibold text-gray-300 mb-4">Usuários com acesso ({users?.length ?? 0})</h2>
+              {usersLoading && <div className="text-center py-8 text-gray-500 text-sm">Carregando...</div>}
+              {usersError && <div className="bg-red-900/40 border border-red-700 rounded-lg p-4 text-red-300 text-sm">{usersError}</div>}
+              {users && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-gray-800 text-left text-gray-500 text-xs uppercase">
+                        <th className="pb-2 pr-4">Nome</th>
+                        <th className="pb-2 pr-4">E-mail</th>
+                        <th className="pb-2 pr-4">Papel</th>
+                        <th className="pb-2 pr-4">Desde</th>
+                        <th className="pb-2">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-800">
+                      {users.map(u => (
+                        <tr key={u.email} className="hover:bg-gray-800/50 transition-colors">
+                          <td className="py-2 pr-4 text-gray-200">{u.name}</td>
+                          <td className="py-2 pr-4 text-gray-400">{u.email}</td>
+                          <td className="py-2 pr-4">
+                            <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${u.role === 'admin' ? 'bg-purple-900/50 text-purple-300' : 'bg-gray-800 text-gray-400'}`}>
+                              {ROLE_LABELS[u.role]}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-4 text-gray-500 text-xs">{u.createdAt ? fmtDate(u.createdAt) : '—'}</td>
+                          <td className="py-2">
+                            <div className="flex items-center gap-2">
+                              <select value={u.role} onChange={e => changeRole(u, e.target.value as Role)}
+                                className="bg-gray-800 border border-gray-700 rounded px-2 py-0.5 text-xs text-gray-300">
+                                {(Object.keys(ROLE_LABELS) as Role[]).map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                              </select>
+                              <button onClick={() => resetUserPassword(u)}
+                                className="text-xs text-gray-400 hover:text-gray-200 underline underline-offset-2">
+                                Redefinir senha
+                              </button>
+                              <button onClick={() => removeUser(u.email)}
+                                className="text-xs text-red-400 hover:text-red-300 underline underline-offset-2">
+                                Remover
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </>
         )}
 
